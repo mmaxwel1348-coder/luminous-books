@@ -76,16 +76,22 @@ First Edition: 2020 | Thika, Kenya
 DEDICATION
 Dedicated to the author's wife and children for their prayers and moral support, and to the Vincentian Ministries for bringing hope to God's children.`;
 
-// Global fallback codes per book (work for all visitors across all devices)
 const DEFAULT_BOOK_CODES = {
   b1: ['HERITAGE600'],
   b2: ['LIVINGGOD600']
 };
 
+const CUSTOMER_SESSION_KEY = 'luminiousbooks_customer_session';
+const CUSTOMER_PROFILES_KEY = 'luminiousbooks_customer_profiles';
+
 const MAJOR_HEADING_REGEX =
   /^(PART\s+[IVXLC0-9]+|CHAPTER\s+[A-Z0-9]+|SPECIAL\s+DEDICATION|DEDICATION|ACKNOWLEDGEMENT(?:S)?|FOREWORD|PREFACE|INTRODUCTION|SUMMARY\s+OF\s+PART\s+[IVXLC0-9]+|CONCLUSION(?:\s+TO\s+THE\s+BOOK)?|CLOSING\s+PRAYER|PRAYERS\s+FOR\s+GUIDANCE|BIBLIOGRAPHY)\b/i;
 
 const ROMAN_PAGE_ONLY_REGEX = /^(?:[ivxlcdm]{1,8}|\d{1,4})$/i;
+
+function normalizeCustomerKey(contact = '') {
+  return contact.trim().toLowerCase().replace(/[^a-z0-9@._+-]/g, '');
+}
 
 function isHeadingLine(line) {
   const trimmed = line.trim();
@@ -193,6 +199,13 @@ export default function Storefront() {
   const [loading, setLoading] = useState(true);
   const [isMobileScreen, setIsMobileScreen] = useState(false);
 
+  // Customer Login State
+  const [customerUser, setCustomerUser] = useState(null);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [customerNameInput, setCustomerNameInput] = useState('');
+  const [customerContactInput, setCustomerContactInput] = useState('');
+  const [customerLoginError, setCustomerLoginError] = useState('');
+
   const [cart, setCart] = useState([]);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -252,6 +265,50 @@ export default function Storefront() {
     return () => window.removeEventListener('resize', checkViewport);
   }, []);
 
+  const loadCustomerState = (sessionUser) => {
+    const profiles = JSON.parse(localStorage.getItem(CUSTOMER_PROFILES_KEY) || '{}');
+    const userKey = sessionUser ? normalizeCustomerKey(sessionUser.contact) : '';
+    const profile = userKey && profiles[userKey] ? profiles[userKey] : null;
+
+    const savedUnlockedBooks = profile?.unlockedBookIds
+      ? profile.unlockedBookIds
+      : JSON.parse(localStorage.getItem('luminiousbooks_unlocked_books') || '[]');
+    const savedUnlockedSongs = profile?.unlockedSongIds
+      ? profile.unlockedSongIds
+      : JSON.parse(localStorage.getItem('luminiousbooks_unlocked_songs') || '[]');
+    const savedBookmarks = profile?.bookmarks
+      ? profile.bookmarks
+      : JSON.parse(localStorage.getItem('luminiousbooks_bookmarks') || '{}');
+
+    setUnlockedBookIds(Array.isArray(savedUnlockedBooks) ? savedUnlockedBooks : []);
+    setUnlockedSongIds(Array.isArray(savedUnlockedSongs) ? savedUnlockedSongs : []);
+    setBookBookmarks(savedBookmarks && typeof savedBookmarks === 'object' ? savedBookmarks : {});
+  };
+
+  const syncCustomerProfile = (nextBooks, nextSongs, nextBookmarks, activeUser = customerUser) => {
+    try {
+      localStorage.setItem('luminiousbooks_unlocked_books', JSON.stringify(nextBooks));
+      localStorage.setItem('luminiousbooks_unlocked_songs', JSON.stringify(nextSongs));
+      localStorage.setItem('luminiousbooks_bookmarks', JSON.stringify(nextBookmarks));
+
+      if (activeUser?.contact) {
+        const key = normalizeCustomerKey(activeUser.contact);
+        const profiles = JSON.parse(localStorage.getItem(CUSTOMER_PROFILES_KEY) || '{}');
+        profiles[key] = {
+          name: activeUser.name,
+          contact: activeUser.contact,
+          unlockedBookIds: nextBooks,
+          unlockedSongIds: nextSongs,
+          bookmarks: nextBookmarks,
+          updatedAt: new Date().toISOString()
+        };
+        localStorage.setItem(CUSTOMER_PROFILES_KEY, JSON.stringify(profiles));
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   useEffect(() => {
     try {
       const localBooks = JSON.parse(localStorage.getItem('luminiousbooks_local_catalog') || '[]');
@@ -261,19 +318,20 @@ export default function Storefront() {
       const savedPhone = localStorage.getItem('luminiousbooks_mpesa_phone');
       if (savedPhone) {
         setMpesaReceiveNumber(savedPhone);
+        setPhoneNumber((prev) => prev || '');
       }
-
-      const savedUnlockedBooks = JSON.parse(localStorage.getItem('luminiousbooks_unlocked_books') || '[]');
-      setUnlockedBookIds(Array.isArray(savedUnlockedBooks) ? savedUnlockedBooks : []);
-
-      const savedUnlockedSongs = JSON.parse(localStorage.getItem('luminiousbooks_unlocked_songs') || '[]');
-      setUnlockedSongIds(Array.isArray(savedUnlockedSongs) ? savedUnlockedSongs : []);
 
       const savedEntries = JSON.parse(localStorage.getItem('luminiousbooks_issued_code_entries') || '[]');
       setIssuedCodeEntries(Array.isArray(savedEntries) ? savedEntries : []);
 
-      const savedBookmarks = JSON.parse(localStorage.getItem('luminiousbooks_bookmarks') || '{}');
-      setBookBookmarks(savedBookmarks);
+      const savedSession = JSON.parse(localStorage.getItem(CUSTOMER_SESSION_KEY) || 'null');
+      if (savedSession?.contact) {
+        setCustomerUser(savedSession);
+        setPhoneNumber(savedSession.contact);
+        loadCustomerState(savedSession);
+      } else {
+        loadCustomerState(null);
+      }
     } catch (e) {
       setBooks(defaultBooks);
       setUnlockedBookIds([]);
@@ -281,6 +339,45 @@ export default function Storefront() {
     }
     setLoading(false);
   }, []);
+
+  const handleCustomerLogin = (e) => {
+    e.preventDefault();
+    const trimmedContact = customerContactInput.trim();
+    const key = normalizeCustomerKey(trimmedContact);
+    if (!key || key.length < 5) {
+      setCustomerLoginError('Enter a valid phone number or email to sign in.');
+      return;
+    }
+
+    const session = {
+      name: customerNameInput.trim() || 'Reader',
+      contact: trimmedContact,
+      signedInAt: new Date().toISOString()
+    };
+
+    setCustomerUser(session);
+    setPhoneNumber(trimmedContact);
+    setCustomerLoginError('');
+    setLoginModalOpen(false);
+
+    try {
+      localStorage.setItem(CUSTOMER_SESSION_KEY, JSON.stringify(session));
+      loadCustomerState(session);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleCustomerLogout = () => {
+    setCustomerUser(null);
+    setCustomerNameInput('');
+    setCustomerContactInput('');
+    try {
+      localStorage.removeItem(CUSTOMER_SESSION_KEY);
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const bookPages = useMemo(() => {
     if (!selectedBook) return [];
@@ -292,6 +389,9 @@ export default function Storefront() {
       '';
     return paginateBookText(sourceText, budget);
   }, [selectedBook, loadedBookTexts, isMobileScreen]);
+
+  const isBookUnlocked = (bookId) => unlockedBookIds.includes(bookId);
+  const isSongUnlocked = (songId) => unlockedSongIds.includes(songId);
 
   const openBookReader = async (book) => {
     setSelectedBook(book);
@@ -340,11 +440,7 @@ export default function Storefront() {
     setUnlockedBookIds(updated);
     setUnlockError('');
     setUnlockCodeInput('');
-    try {
-      localStorage.setItem('luminiousbooks_unlocked_books', JSON.stringify(updated));
-    } catch (err) {
-      console.error(err);
-    }
+    syncCustomerProfile(updated, unlockedSongIds, bookBookmarks);
   };
 
   const flipToPage = (nextIdx) => {
@@ -367,11 +463,7 @@ export default function Storefront() {
       [selectedBook.id]: clampedIdx
     };
     setBookBookmarks(updatedBookmarks);
-    try {
-      localStorage.setItem('luminiousbooks_bookmarks', JSON.stringify(updatedBookmarks));
-    } catch (err) {
-      console.error(err);
-    }
+    syncCustomerProfile(unlockedBookIds, unlockedSongIds, updatedBookmarks);
     setBookmarkToast(`Saved p.${clampedIdx + 1}`);
     setTimeout(() => setBookmarkToast(''), 1800);
   };
@@ -381,11 +473,7 @@ export default function Storefront() {
     const updatedBookmarks = { ...bookBookmarks };
     delete updatedBookmarks[selectedBook.id];
     setBookBookmarks(updatedBookmarks);
-    try {
-      localStorage.setItem('luminiousbooks_bookmarks', JSON.stringify(updatedBookmarks));
-    } catch (err) {
-      console.error(err);
-    }
+    syncCustomerProfile(unlockedBookIds, unlockedSongIds, updatedBookmarks);
     setBookmarkToast('Bookmark removed');
     setTimeout(() => setBookmarkToast(''), 1800);
   };
@@ -413,15 +501,15 @@ export default function Storefront() {
   };
 
   const removeFromCart = (cartId) => {
-    setCart(cart.filter(item => item.cartId !== cartId));
+    setCart(cart.filter((item) => item.cartId !== cartId));
   };
 
   const cartTotal = cart.reduce((sum, item) => sum + Number(item.price), 0);
 
-  // Records order without auto-unlocking until payment is sent & unlock code entered
   const handleMpesaCheckout = (e) => {
     e.preventDefault();
-    if (!phoneNumber || phoneNumber.length < 9) {
+    const orderPhone = phoneNumber.trim() || customerUser?.contact || '';
+    if (!orderPhone || orderPhone.length < 9) {
       alert('Please enter a valid M-Pesa phone number (e.g. 0712345678)');
       return;
     }
@@ -437,11 +525,12 @@ export default function Storefront() {
         const savedSales = localStorage.getItem('luminiousbooks_sales');
         const salesData = savedSales ? JSON.parse(savedSales) : { totalSold: 0, totalRevenue: 0, salesList: [] };
 
-        const newSalesList = cart.map(item => ({
+        const newSalesList = cart.map((item) => ({
           id: Date.now() + Math.random(),
           title: item.title,
           price: item.price,
-          phone: phoneNumber,
+          phone: orderPhone,
+          customerName: customerUser?.name || 'Guest Reader',
           status: 'awaiting_mpesa_payment',
           date: new Date().toLocaleDateString()
         }));
@@ -465,7 +554,7 @@ export default function Storefront() {
     setCheckoutOpen(false);
     setOrderRecorded(false);
     setRecordedAmount(0);
-    setPhoneNumber('');
+    setPhoneNumber(customerUser?.contact || '');
   };
 
   let localSongs = [];
@@ -475,9 +564,6 @@ export default function Storefront() {
     localSongs = [];
   }
   const allSongs = localSongs.length > 0 ? [...localSongs, ...defaultSongs] : defaultSongs;
-
-  const isBookUnlocked = (bookId) => unlockedBookIds.includes(bookId);
-  const isSongUnlocked = (songId) => unlockedSongIds.includes(songId);
 
   const renderBookPageBlocks = (blocks) => {
     return blocks.map((block, idx) => {
@@ -630,6 +716,7 @@ export default function Storefront() {
           <button onClick={() => setActiveCategory('home')} style={{ padding: '0.5rem 0.65rem', borderRadius: '8px', border: 'none', backgroundColor: activeCategory === 'home' ? '#2563eb' : '#1e293b', color: '#fff', cursor: 'pointer' }}>🏠</button>
           <button onClick={() => setActiveCategory('books')} style={{ padding: '0.5rem 0.65rem', borderRadius: '8px', border: 'none', backgroundColor: activeCategory === 'books' ? '#2563eb' : '#1e293b', color: '#fff', cursor: 'pointer' }}>📖</button>
           <button onClick={() => setActiveCategory('music')} style={{ padding: '0.5rem 0.65rem', borderRadius: '8px', border: 'none', backgroundColor: activeCategory === 'music' ? '#2563eb' : '#1e293b', color: '#fff', cursor: 'pointer' }}>🎛️</button>
+          <button onClick={() => setLoginModalOpen(true)} style={{ padding: '0.5rem 0.65rem', borderRadius: '8px', border: 'none', backgroundColor: customerUser ? '#059669' : '#1e293b', color: '#fff', cursor: 'pointer' }}>👤</button>
           <button onClick={() => setActiveCategory('cart')} style={{ padding: '0.5rem 0.65rem', borderRadius: '8px', border: 'none', backgroundColor: activeCategory === 'cart' ? '#2563eb' : '#1e293b', color: '#fff', cursor: 'pointer', position: 'relative' }}>
             🛒
             {cart.length > 0 && <span style={{ position: 'absolute', top: '2px', right: '2px', backgroundColor: '#ef4444', color: 'white', borderRadius: '50%', padding: '1px 5px', fontSize: '0.65rem', fontWeight: 'bold' }}>{cart.length}</span>}
@@ -643,6 +730,7 @@ export default function Storefront() {
         <button title="Home & About Author" onClick={() => setActiveCategory('home')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '50px', height: '50px', borderRadius: '12px', border: 'none', backgroundColor: activeCategory === 'home' ? '#2563eb' : 'transparent', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>🏠</button>
         <button title="Books Store" onClick={() => setActiveCategory('books')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '50px', height: '50px', borderRadius: '12px', border: 'none', backgroundColor: activeCategory === 'books' ? '#2563eb' : 'transparent', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>📖</button>
         <button title="Music Catalog" onClick={() => setActiveCategory('music')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '50px', height: '50px', borderRadius: '12px', border: 'none', backgroundColor: activeCategory === 'music' ? '#2563eb' : 'transparent', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>🎛️</button>
+        <button title={customerUser ? `Signed in as ${customerUser.name}` : 'Customer Sign In'} onClick={() => setLoginModalOpen(true)} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '50px', height: '50px', borderRadius: '12px', border: 'none', backgroundColor: customerUser ? '#059669' : 'transparent', color: '#fff', fontSize: '1.4rem', cursor: 'pointer' }}>👤</button>
         <button title="Shopping Cart" onClick={() => setActiveCategory('cart')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '50px', height: '50px', borderRadius: '12px', border: 'none', backgroundColor: activeCategory === 'cart' ? '#2563eb' : 'transparent', color: '#fff', fontSize: '1.4rem', cursor: 'pointer', position: 'relative' }}>
           🛒
           {cart.length > 0 && <span style={{ position: 'absolute', top: '4px', right: '4px', backgroundColor: '#ef4444', color: 'white', borderRadius: '50%', padding: '2px 6px', fontSize: '0.75rem', fontWeight: 'bold' }}>{cart.length}</span>}
@@ -651,6 +739,37 @@ export default function Storefront() {
 
       {/* Main Content */}
       <main className="main-content" style={{ flex: 1, paddingBottom: '6rem' }}>
+        <div style={{ maxWidth: '1000px', margin: '0 auto 1.25rem auto', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          {customerUser ? (
+            <>
+              <span style={{ fontSize: '0.85rem', color: '#cbd5e1', backgroundColor: '#1e293b', border: '1px solid #334155', padding: '0.4rem 0.75rem', borderRadius: '999px' }}>
+                👤 <strong style={{ color: '#34d399' }}>{customerUser.name}</strong> ({customerUser.contact})
+              </span>
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(true)}
+                style={{ backgroundColor: '#1e293b', color: '#e2e8f0', border: '1px solid #475569', borderRadius: '8px', padding: '0.4rem 0.75rem', fontSize: '0.82rem', cursor: 'pointer' }}
+              >
+                Switch Account
+              </button>
+              <button
+                type="button"
+                onClick={handleCustomerLogout}
+                style={{ backgroundColor: 'rgba(239, 68, 68, 0.15)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '8px', padding: '0.4rem 0.75rem', fontSize: '0.82rem', cursor: 'pointer' }}
+              >
+                Sign Out
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setLoginModalOpen(true)}
+              style={{ backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '8px', padding: '0.48rem 0.9rem', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer' }}
+            >
+              👤 Reader Sign In
+            </button>
+          )}
+        </div>
 
         {/* HOME VIEW */}
         {activeCategory === 'home' && (
@@ -692,43 +811,47 @@ export default function Storefront() {
               <p style={{ color: '#94a3b8', fontSize: '0.95rem', marginBottom: 0 }}>Books remain locked until paid in full and unlocked with your purchase code.</p>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '1.5rem' }}>
-              {books.map((book) => {
-                const unlocked = isBookUnlocked(book.id);
-                return (
-                  <div key={book.id} style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '16px', padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                    <div>
-                      <div style={{ height: '140px', background: 'linear-gradient(135deg, #334155, #0f172a)', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '3.5rem', marginBottom: '1rem' }}>📖</div>
-                      <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.2rem', color: '#fff' }}>{book.title}</h3>
-                      <p style={{ color: '#38bdf8', margin: '0 0 0.75rem 0', fontSize: '0.9rem', fontWeight: '600' }}>By {book.author || 'Dr. Peter Ngotho Njoroge'}</p>
-                      <p style={{ color: '#94a3b8', fontSize: '0.9rem', lineHeight: '1.5', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{book.summary}</p>
-                    </div>
-
-                    <div style={{ marginTop: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', paddingTop: '1rem', borderTop: '1px solid #334155' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: '1.1rem', fontWeight: 'bold', color: unlocked ? '#38bdf8' : '#34d399' }}>
-                          {unlocked ? '🔓 Unlocked' : `🔒 KES ${book.price}`}
-                        </span>
-                        <button
-                          onClick={() => openBookReader(book)}
-                          style={{ backgroundColor: unlocked ? '#059669' : '#334155', color: '#fff', padding: '0.5rem 0.85rem', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: '600' }}
-                        >
-                          {unlocked ? '📖 Read Full Book' : '🔒 Locked — Preview'}
-                        </button>
+            {loading ? (
+              <p style={{ textAlign: 'center', color: '#94a3b8' }}>Loading books...</p>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '1.5rem' }}>
+                {books.map((book) => {
+                  const unlocked = isBookUnlocked(book.id);
+                  return (
+                    <div key={book.id} style={{ backgroundColor: '#1e293b', border: '1px solid #334155', borderRadius: '16px', padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                      <div>
+                        <div style={{ height: '140px', background: 'linear-gradient(135deg, #334155, #0f172a)', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '3.5rem', marginBottom: '1rem' }}>📖</div>
+                        <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1.2rem', color: '#fff' }}>{book.title}</h3>
+                        <p style={{ color: '#38bdf8', margin: '0 0 0.75rem 0', fontSize: '0.9rem', fontWeight: '600' }}>By {book.author || 'Dr. Peter Ngotho Njoroge'}</p>
+                        <p style={{ color: '#94a3b8', fontSize: '0.9rem', lineHeight: '1.5', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{book.summary}</p>
                       </div>
-                      {!unlocked && (
-                        <button
-                          onClick={() => addToCart(book)}
-                          style={{ backgroundColor: '#2563eb', color: '#fff', padding: '0.65rem 1rem', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', width: '100%' }}
-                        >
-                          + Buy Full Book (KES {book.price})
-                        </button>
-                      )}
+
+                      <div style={{ marginTop: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', paddingTop: '1rem', borderTop: '1px solid #334155' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontSize: '1.1rem', fontWeight: 'bold', color: unlocked ? '#38bdf8' : '#34d399' }}>
+                            {unlocked ? '🔓 Unlocked' : `🔒 KES ${book.price}`}
+                          </span>
+                          <button
+                            onClick={() => openBookReader(book)}
+                            style={{ backgroundColor: unlocked ? '#059669' : '#334155', color: '#fff', padding: '0.5rem 0.85rem', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: '600' }}
+                          >
+                            {unlocked ? '📖 Read Full Book' : '🔒 Locked — Preview'}
+                          </button>
+                        </div>
+                        {!unlocked && (
+                          <button
+                            onClick={() => addToCart(book)}
+                            style={{ backgroundColor: '#2563eb', color: '#fff', padding: '0.65rem 1rem', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', width: '100%' }}
+                          >
+                            + Buy Full Book (KES {book.price})
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -817,6 +940,47 @@ export default function Storefront() {
           </div>
         )}
       </main>
+
+      {/* CUSTOMER SIGN-IN MODAL */}
+      {loginModalOpen && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1300, backdropFilter: 'blur(5px)', padding: '1rem' }}>
+          <div style={{ backgroundColor: '#1e293b', border: '1px solid #475569', borderRadius: '20px', padding: '1.75rem', width: '100%', maxWidth: '420px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <h3 style={{ margin: 0, fontSize: '1.2rem' }}>👤 Reader Sign In</h3>
+              <button onClick={() => setLoginModalOpen(false)} style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.5rem', cursor: 'pointer' }}>&times;</button>
+            </div>
+            <p style={{ color: '#94a3b8', fontSize: '0.9rem', marginTop: 0 }}>
+              Sign in with your phone number or email to save your unlocked books, bookmarks, and order details.
+            </p>
+            <form onSubmit={handleCustomerLogin} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.85rem', color: '#cbd5e1' }}>Your Name</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Grace Wanjiku"
+                  value={customerNameInput}
+                  onChange={(e) => setCustomerNameInput(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: '8px', border: '1px solid #475569', backgroundColor: '#0f172a', color: '#fff', fontSize: '0.95rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '0.35rem', fontSize: '0.85rem', color: '#cbd5e1' }}>M-Pesa Phone or Email</label>
+                <input
+                  type="text"
+                  placeholder="0712345678 or name@email.com"
+                  value={customerContactInput}
+                  onChange={(e) => setCustomerContactInput(e.target.value)}
+                  style={{ width: '100%', padding: '0.75rem', borderRadius: '8px', border: '1px solid #475569', backgroundColor: '#0f172a', color: '#fff', fontSize: '0.95rem' }}
+                />
+              </div>
+              {customerLoginError && <p style={{ margin: 0, color: '#fca5a5', fontSize: '0.85rem' }}>{customerLoginError}</p>}
+              <button type="submit" style={{ width: '100%', padding: '0.85rem', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: '1rem', cursor: 'pointer' }}>
+                Continue as Reader
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* FULL-SCREEN PAGE-FLIP BOOK READER */}
       {selectedBook && (
@@ -942,7 +1106,7 @@ export default function Storefront() {
                   Buy for <strong>KES {selectedBook.price}</strong> via M-Pesa (<strong>{mpesaReceiveNumber}</strong>) to get your unlock code.
                 </p>
 
-                <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '1.25rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
                   <button
                     onClick={() => {
                       setSelectedBook(null);
@@ -953,6 +1117,14 @@ export default function Storefront() {
                   >
                     Buy Full Book (KES {selectedBook.price}) 💳
                   </button>
+                  {!customerUser && (
+                    <button
+                      onClick={() => setLoginModalOpen(true)}
+                      style={{ backgroundColor: '#1e293b', color: '#fde68a', border: '1px solid #fbbf24', padding: '0.8rem 1.25rem', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.9rem', cursor: 'pointer' }}
+                    >
+                      Sign In First
+                    </button>
+                  )}
                 </div>
 
                 <form onSubmit={handleUnlockBookWithCode} style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', borderTop: '1px solid #334155', paddingTop: '1rem' }}>
