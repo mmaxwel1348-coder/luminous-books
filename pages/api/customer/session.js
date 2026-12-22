@@ -1,16 +1,29 @@
-import { parseCookies } from '../../../lib/customerAuth';
+import {
+  getSessionCookieName,
+  parseCookies,
+  verifySessionValue,
+} from '../../../lib/customerAuth';
 
 export default function handler(req, res) {
+  const cookieName = getSessionCookieName();
+
   if (req.method === 'DELETE') {
     res.setHeader(
       'Set-Cookie',
-      'customer_session=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax'
+      `${cookieName}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax`
     );
     return res.status(200).json({ authenticated: false });
   }
 
   const cookies = parseCookies(req.headers.cookie || '');
-  const hasSession = Boolean(cookies.customer_session);
+  const session = verifySessionValue(
+    cookies[cookieName],
+    process.env.CUSTOMER_SESSION_SECRET
+  );
 
-  return res.status(200).json({ authenticated: hasSession });
+  if (!session || (session.exp && Date.now() > session.exp)) {
+    return res.status(200).json({ authenticated: false });
+  }
+
+  return res.status(200).json({ authenticated: true, email: session.email });
 }
