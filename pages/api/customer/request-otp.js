@@ -8,6 +8,23 @@ function isValidEmail(email) {
   );
 }
 
+async function redisCommand(command) {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(command),
+  });
+  if (!res.ok) {
+    throw new Error(`Upstash Redis error: ${await res.text()}`);
+  }
+  return res.json();
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -24,16 +41,22 @@ export default async function handler(req, res) {
   if (!resendApiKey) {
     return res.status(500).json({ error: 'Email service is not configured.' });
   }
+  if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) {
+    return res.status(500).json({ error: 'Storage service is not configured.' });
+  }
 
   const otpSecret =
     process.env.OTP_HASH_SECRET || process.env.CUSTOMER_SESSION_SECRET || '';
   const code = String(crypto.randomInt(100000, 1000000));
   const codeHash = hashOtp(code, otpSecret);
-  const expiresAt = Date.now() + 10 * 60 * 1000;
 
-  // TODO: Save { email, codeHash, expiresAt } in Upstash Redis/DB for verify-otp.js
-  void codeHash;
-  void expiresAt;
+  try {
+    // Save hashed code for 600 seconds (10 minutes)
+    await redisCommand(['SET', `otp:${email}`, codeHash, 'EX', 600]);
+  } catch (err) {
+    console.error('Failed to store OTP:', err);
+    return res.status(500).json({ error: 'Could not generate login code.' });
+  }
 
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
 
@@ -52,8 +75,7 @@ export default async function handler(req, res) {
   });
 
   if (!emailRes.ok) {
-    const errText = await emailRes.text();
-    console.error('Resend error:', errText);
+    console.error('Resend error:', await emailRes.text());
     return res.status(502).json({ error: 'Failed to send verification email.' });
   }
 
