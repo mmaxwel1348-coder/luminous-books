@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { hashOtp, createSessionCookie } from '../../../lib/customerAuth';
+import { hashOtp, getSessionCookieName } from '../../../lib/customerAuth';
 
 async function redisCommand(command) {
   const url = process.env.UPSTASH_REDIS_REST_URL;
@@ -16,6 +16,17 @@ async function redisCommand(command) {
     throw new Error(`Upstash Redis error: ${await res.text()}`);
   }
   return res.json();
+}
+
+function buildSessionCookie(email, secret) {
+  const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  const payload = Buffer.from(JSON.stringify({ email, exp })).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(payload)
+    .digest('base64url');
+  const name = getSessionCookieName ? getSessionCookieName() : 'luminous_session';
+  return `${name}=${payload}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}`;
 }
 
 export default async function handler(req, res) {
@@ -61,7 +72,7 @@ export default async function handler(req, res) {
     // Single-use: delete the code right after it succeeds
     await redisCommand(['DEL', key]);
 
-    const cookie = createSessionCookie(email, sessionSecret);
+    const cookie = buildSessionCookie(email, sessionSecret);
     res.setHeader('Set-Cookie', cookie);
 
     return res.status(200).json({ ok: true, email });
