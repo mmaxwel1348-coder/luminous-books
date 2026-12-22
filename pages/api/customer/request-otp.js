@@ -51,11 +51,13 @@ export default async function handler(req, res) {
   const codeHash = hashOtp(code, otpSecret);
 
   try {
-    // Save hashed code for 600 seconds (10 minutes)
     await redisCommand(['SET', `otp:${email}`, codeHash, 'EX', 600]);
   } catch (err) {
     console.error('Failed to store OTP:', err);
-    return res.status(500).json({ error: 'Could not generate login code.' });
+    return res.status(500).json({
+      error: 'Could not generate login code.',
+      detail: err instanceof Error ? err.message : String(err),
+    });
   }
 
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
@@ -75,8 +77,12 @@ export default async function handler(req, res) {
   });
 
   if (!emailRes.ok) {
-    console.error('Resend error:', await emailRes.text());
-    return res.status(502).json({ error: 'Failed to send verification email.' });
+    const errText = await emailRes.text();
+    console.error('Resend error:', errText);
+    return res.status(502).json({
+      error: 'Failed to send verification email.',
+      detail: errText,
+    });
   }
 
   return res.status(200).json({
