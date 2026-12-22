@@ -41,7 +41,10 @@ export default async function handler(req, res) {
   if (!resendApiKey) {
     return res.status(500).json({ error: 'Email service is not configured.' });
   }
-  if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) {
+  if (
+    !process.env.UPSTASH_REDIS_REST_URL ||
+    !process.env.UPSTASH_REDIS_REST_TOKEN
+  ) {
     return res.status(500).json({ error: 'Storage service is not configured.' });
   }
 
@@ -54,10 +57,7 @@ export default async function handler(req, res) {
     await redisCommand(['SET', `otp:${email}`, codeHash, 'EX', 600]);
   } catch (err) {
     console.error('Failed to store OTP:', err);
-    return res.status(500).json({
-      error: 'Could not generate login code.',
-      detail: err instanceof Error ? err.message : String(err),
-    });
+    return res.status(500).json({ error: 'Could not generate login code.' });
   }
 
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
@@ -79,10 +79,9 @@ export default async function handler(req, res) {
   if (!emailRes.ok) {
     const errText = await emailRes.text();
     console.error('Resend error:', errText);
-    return res.status(502).json({
-      error: 'Failed to send verification email.',
-      detail: errText,
-    });
+    return res
+      .status(502)
+      .json({ error: 'Failed to send verification email.' });
   }
 
   return res.status(200).json({
